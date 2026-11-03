@@ -1,0 +1,42 @@
+name: Dapr 870 candidate validation
+on:
+  push:
+    branches: ["codex-ci/dapr870-b911e46-20261104"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_FROZEN: "1"
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: b911e46a5016b3bd4a74c039a8e3a6d9b99685c1
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert exact candidate
+        run: test "$(git rev-parse HEAD)" = "b911e46a5016b3bd4a74c039a8e3a6d9b99685c1"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.13.5"
+          enable-cache: false
+      - name: Install frozen upstream test environment
+        run: uv sync --frozen --group test --extra drasi --extra claude
+      - name: Formatting
+        run: uv run ruff format --check
+      - name: Lint
+        run: uv run flake8 dapr_agents tests ext --ignore=E501,F401,W503,E203,E704
+      - name: Type check
+        run: uv run mypy --config-file mypy.ini
+      - name: Core non-integration suite
+        run: uv run pytest tests -m "not integration"
+      - name: Drasi suite in a separate pytest session
+        env:
+          DAPR_AGENTS_REQUIRE_DRASI: "1"
+        run: uv run pytest ext -m "not integration"
