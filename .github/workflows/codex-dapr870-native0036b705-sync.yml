@@ -1,0 +1,143 @@
+name: Dapr 870 current main sync validation
+
+on:
+  push:
+    branches:
+      - codex-ci/dapr870-native0036b705-sync
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_SOURCE_REPO: GoldArowana/dapr-agents
+  EXPECTED_SOURCE_SHA: "f99f5aa3953adb722376d8e7786024d30d7d7221"
+  EXPECTED_SOURCE_TREE: bfc5045765fd84c469f780b4291d3e308b564c0f
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.11"
+      EXPECTED_PYTHON: "3.11"
+    steps:
+      - name: Check out the isolated source
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.EXPECTED_SOURCE_REPO }}
+          ref: ${{ env.EXPECTED_SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert tested repository, commit and tree
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_SOURCE_REPO"
+          test "$GITHUB_REF" = "refs/heads/codex-ci/dapr870-native0036b705-sync"
+          test "$GITHUB_EVENT_NAME" = "push"
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          origin="$(git remote get-url origin)"
+          test "${origin%.git}" = "$GITHUB_SERVER_URL/$EXPECTED_SOURCE_REPO"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
+          test "$GITHUB_SHA" != "$EXPECTED_SOURCE_SHA"
+          git diff --no-ext-diff --exit-code HEAD --
+          printf 'source repository=%s commit=%s tree=%s event commit=%s\n' \
+            "$EXPECTED_SOURCE_REPO" "$EXPECTED_SOURCE_SHA" "$EXPECTED_SOURCE_TREE" "$GITHUB_SHA"
+      - name: Set up the upstream lint interpreter
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: latest
+          enable-cache: false
+      - name: Install frozen upstream lint dependencies
+        run: uv sync --frozen --group test --extra drasi
+      - name: Verify the lint interpreter
+        run: |
+          uv run python -c "import os, sys; exp = os.environ['EXPECTED_PYTHON']; got = f'{sys.version_info.major}.{sys.version_info.minor}'; print(f'Python {sys.version} at {sys.executable}'); sys.exit(0 if got == exp else f'expected Python {exp}, got {got}')"
+      - name: Check formatting
+        run: |
+          uv run ruff format
+          git diff --no-ext-diff --exit-code HEAD --
+      - name: Lint
+        run: uv run flake8 dapr_agents tests ext --ignore=E501,F401,W503,E203,E704
+      - name: Verify tracked files stayed unchanged
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
+          git diff --no-ext-diff --exit-code HEAD --
+
+  build:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      EXPECTED_PYTHON: ${{ matrix.python }}
+    steps:
+      - name: Check out the isolated source
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.EXPECTED_SOURCE_REPO }}
+          ref: ${{ env.EXPECTED_SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert tested repository, commit and tree
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_SOURCE_REPO"
+          test "$GITHUB_REF" = "refs/heads/codex-ci/dapr870-native0036b705-sync"
+          test "$GITHUB_EVENT_NAME" = "push"
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          origin="$(git remote get-url origin)"
+          test "${origin%.git}" = "$GITHUB_SERVER_URL/$EXPECTED_SOURCE_REPO"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
+          test "$GITHUB_SHA" != "$EXPECTED_SOURCE_SHA"
+          git diff --no-ext-diff --exit-code HEAD --
+          printf 'source repository=%s commit=%s tree=%s event commit=%s\n' \
+            "$EXPECTED_SOURCE_REPO" "$EXPECTED_SOURCE_SHA" "$EXPECTED_SOURCE_TREE" "$GITHUB_SHA"
+      - name: Set up the required build interpreter
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: latest
+          enable-cache: false
+      - name: Install frozen upstream test dependencies
+        run: uv sync --frozen --group test --extra drasi --extra claude
+      - name: Verify interpreter matches the required build
+        run: |
+          uv run python -c "import os, sys; exp = os.environ['EXPECTED_PYTHON']; got = f'{sys.version_info.major}.{sys.version_info.minor}'; print(f'Python {sys.version} at {sys.executable}'); sys.exit(0 if got == exp else f'expected Python {exp}, got {got}')"
+      - name: Check typing
+        run: uv run mypy --config-file mypy.ini
+      - name: Run core tests
+        run: uv run pytest tests -m "not integration"
+      - name: Run Drasi extension tests in a separate session
+        env:
+          DAPR_AGENTS_REQUIRE_DRASI: "1"
+        run: uv run pytest ext -m "not integration"
+      - name: Verify tracked files stayed unchanged
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
+          git diff --no-ext-diff --exit-code HEAD --
